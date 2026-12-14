@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nur das Download-Verzeichnis der App (getExternalFilesDir(DIRECTORY_DOWNLOADS)) für Update-APKs freigeben -->
+<paths>
+    <external-files-path
+        name="updates"
+        path="Download/" />
+</paths>
