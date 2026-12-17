@@ -76,6 +76,8 @@ class MainActivity : AppCompatActivity() {
                 val updateDialogState by updateViewModel.dialogState.collectAsState()
                 val autoUpdateCheck by updateViewModel.autoCheckEnabled.collectAsState()
                 val manualUpdateStatus by updateViewModel.manualCheckStatus.collectAsState()
+                val audioEffects by viewModel.audioEffects.collectAsState()
+                val audioEffectsInfo by viewModel.audioEffectsInfo.collectAsState()
 
                 val launcher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestMultiplePermissions()
@@ -138,6 +140,14 @@ class MainActivity : AppCompatActivity() {
                     onPlayRadio = { viewModel.playRadio(it) },
                     onToggleRadioFavorite = { viewModel.toggleRadioFavorite(it) },
                     onSettingsClosed = { updateViewModel.clearManualCheckStatus() },
+                    audioEffects = audioEffects,
+                    audioEffectsInfo = audioEffectsInfo,
+                    onSetAudioEffectsEnabled = { viewModel.setAudioEffectsEnabled(it) },
+                    onSelectEqPreset = { viewModel.selectEqPreset(it) },
+                    onSetEqBandLevel = { band, level -> viewModel.setEqBandLevel(band, level) },
+                    onSetBassBoost = { viewModel.setBassBoostStrength(it) },
+                    onSetVirtualizer = { viewModel.setVirtualizerStrength(it) },
+                    onResetAudioEffects = { viewModel.resetAudioEffects() },
                     settingsExtraContent = {
                         UpdateSettingsSection(
                             autoCheckEnabled = autoUpdateCheck,

@@ -39,6 +39,9 @@ import androidx.media3.common.Player
 
 import androidx.compose.ui.res.stringResource
 import com.skriptforge.spikeyplayer.R
+import com.skriptforge.spikeyplayer.playback.AudioEffectSettings
+import com.skriptforge.spikeyplayer.playback.AudioEffectsInfo
+import com.skriptforge.spikeyplayer.playback.EqPreset
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -84,6 +87,14 @@ fun MusicPlayerScreen(
     onPlayRadio: (RadioStation) -> Unit = {},
     onToggleRadioFavorite: (RadioStation) -> Unit = {},
     onSettingsClosed: () -> Unit = {},
+    audioEffects: AudioEffectSettings = AudioEffectSettings(),
+    audioEffectsInfo: AudioEffectsInfo? = null,
+    onSetAudioEffectsEnabled: (Boolean) -> Unit = {},
+    onSelectEqPreset: (EqPreset) -> Unit = {},
+    onSetEqBandLevel: (Int, Int) -> Unit = { _, _ -> },
+    onSetBassBoost: (Int) -> Unit = {},
+    onSetVirtualizer: (Int) -> Unit = {},
+    onResetAudioEffects: () -> Unit = {},
     settingsExtraContent: @Composable () -> Unit = {}
 ) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
@@ -105,6 +116,7 @@ fun MusicPlayerScreen(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var artistSearchQuery by rememberSaveable { mutableStateOf("") }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
+    var showAudioEffectsSheet by remember { mutableStateOf(false) }
 
     val selectedPlaylists = remember { mutableStateOf(setOf<String>()) }
     val isSelectionMode = selectedPlaylists.value.isNotEmpty()
@@ -127,7 +139,10 @@ fun MusicPlayerScreen(
                         onToggleRepeat = onToggleRepeat,
                         onSeek = onSeek,
                         isSleepTimerActive = isSleepTimerActive,
-                        onSleepTimerClick = { showSleepTimerDialog = true }
+                        onSleepTimerClick = { showSleepTimerDialog = true },
+                        isAudioEffectsAvailable = audioEffectsInfo?.isAvailable == true,
+                        isAudioEffectsActive = audioEffects.enabled,
+                        onAudioEffectsClick = { showAudioEffectsSheet = true }
                     )
                 }
                 NavigationBar(
@@ -576,6 +591,21 @@ fun MusicPlayerScreen(
             }
         )
     }
+
+    if (showAudioEffectsSheet && audioEffectsInfo != null) {
+        AudioEffectsSheet(
+            settings = audioEffects,
+            info = audioEffectsInfo,
+            onDismiss = { showAudioEffectsSheet = false },
+            onSetEnabled = onSetAudioEffectsEnabled,
+            onSelectPreset = onSelectEqPreset,
+            onSetBandLevel = onSetEqBandLevel,
+            onSetBassBoost = onSetBassBoost,
+            onSetVirtualizer = onSetVirtualizer,
+            onReset = onResetAudioEffects
+        )
+    }
+
     if (showSleepTimerDialog) {
         SleepTimerDialog(
             onDismiss = { showSleepTimerDialog = false },
@@ -817,7 +847,10 @@ fun MiniPlayer(
     onToggleRepeat: () -> Unit,
     onSeek: (Float) -> Unit,
     isSleepTimerActive: Boolean = false,
-    onSleepTimerClick: () -> Unit = {}
+    onSleepTimerClick: () -> Unit = {},
+    isAudioEffectsAvailable: Boolean = false,
+    isAudioEffectsActive: Boolean = false,
+    onAudioEffectsClick: () -> Unit = {}
 ) {
     Surface(
         color = Color(0xFF1A1A1A),
@@ -950,6 +983,17 @@ fun MiniPlayer(
                 }
 
                 Spacer(modifier = Modifier.width(12.dp))
+
+                if (isAudioEffectsAvailable) {
+                    IconButton(onClick = onAudioEffectsClick, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Default.Equalizer,
+                            contentDescription = stringResource(R.string.fx_title),
+                            tint = if (isAudioEffectsActive) MaterialTheme.colorScheme.primary else Color.Gray,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
 
                 IconButton(onClick = onSleepTimerClick, modifier = Modifier.size(36.dp)) {
                     Icon(

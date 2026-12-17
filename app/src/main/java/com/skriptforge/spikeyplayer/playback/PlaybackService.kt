@@ -18,6 +18,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import com.google.gson.Gson
+import com.skriptforge.spikeyplayer.data.AudioEffectsRepository
 import com.skriptforge.spikeyplayer.data.PlaybackStateRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -35,11 +36,15 @@ class PlaybackService : MediaSessionService() {
     private var sleepTimerJob: Job? = null
     private var bluetoothAutoResume: BluetoothAutoResume? = null
     private var progressSaver: PlaybackProgressSaver? = null
+    private var audioEffects: AudioEffectsController? = null
 
     companion object {
         private const val TAG = "PlaybackService"
         const val ACTION_SET_SLEEP_TIMER = "com.skriptforge.spikeyplayer.SET_SLEEP_TIMER"
         const val EXTRA_DURATION_MILLIS = "duration_millis"
+
+        /** Setzt die Klang-Einstellungen (falls im Bundle) und liefert [AudioEffectsInfo] als Extras zurück. */
+        const val ACTION_AUDIO_EFFECTS = "com.skriptforge.spikeyplayer.AUDIO_EFFECTS"
     }
 
     override fun onCreate() {
@@ -67,9 +72,16 @@ class PlaybackService : MediaSessionService() {
             serviceScope
         ).also { it.start() }
 
+        audioEffects = AudioEffectsController(this, AudioEffectsRepository(applicationContext).load())
+            .also { it.attach(player.audioSessionId) }
+
         // Shuffle ohne Wiederholung endet nach einer zufälligen Runde; daher Repeat-All mit einschalten.
         // Hier im Service, damit es auch greift, wenn Shuffle über Autoradio oder Benachrichtigung kommt.
         player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                audioEffects?.attach(audioSessionId)
+            }
+
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                 if (shuffleModeEnabled && player.repeatMode == Player.REPEAT_MODE_OFF) {
                     player.repeatMode = Player.REPEAT_MODE_ALL
@@ -86,6 +98,7 @@ class PlaybackService : MediaSessionService() {
                 ): MediaSession.ConnectionResult {
                     val sessionCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon()
                         .add(SessionCommand(ACTION_SET_SLEEP_TIMER, Bundle.EMPTY))
+                        .add(SessionCommand(ACTION_AUDIO_EFFECTS, Bundle.EMPTY))
                         .build()
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                         .setAvailableSessionCommands(sessionCommands)
@@ -102,6 +115,14 @@ class PlaybackService : MediaSessionService() {
                         val duration = args.getLong(EXTRA_DURATION_MILLIS, 0L)
                         startSleepTimer(duration)
                         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+                    }
+                    if (customCommand.customAction == ACTION_AUDIO_EFFECTS) {
+                        val effects = audioEffects
+                            ?: return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                        AudioEffectSettings.fromBundle(args)?.let { effects.update(it) }
+                        return Futures.immediateFuture(
+                            SessionResult(SessionResult.RESULT_SUCCESS, effects.info().toBundle())
+                        )
                     }
                     return Futures.immediateFuture(SessionResult(SessionError.ERROR_NOT_SUPPORTED))
                 }
@@ -212,6 +233,8 @@ class PlaybackService : MediaSessionService() {
         progressSaver = null
         bluetoothAutoResume?.release()
         bluetoothAutoResume = null
+        audioEffects?.release()
+        audioEffects = null
         serviceScope.cancel()
         mediaSession?.run {
             player.release()

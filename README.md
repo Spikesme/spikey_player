@@ -23,6 +23,7 @@
 - ❤️ **Favorites & playlists** – mark songs as favorites and build your own playlists
 - 📻 **Web radio** – thousands of stations worldwide via [radio-browser.info](https://www.radio-browser.info), filterable by country and genre, with radio favorites
 - 🔁 **Shuffle & repeat**
+- 🎚️ **Equalizer** – presets, adjustable bands, bass boost and virtualizer
 - 😴 **Sleep timer** – stops playback after a set time, even with the app closed
 - 🎧 **Bluetooth auto-resume** – if your headphones disconnect, playback continues as soon as they reconnect (up to 60 minutes)
 - 💾 **Picks up where you left off** – remembers your queue and position after a restart

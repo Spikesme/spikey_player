@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -14,6 +15,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import com.google.gson.Gson
+import com.skriptforge.spikeyplayer.data.AudioEffectsRepository
 import com.skriptforge.spikeyplayer.data.PlaybackStateRepository
 import com.skriptforge.spikeyplayer.data.PlaylistRepository
 import com.skriptforge.spikeyplayer.data.SettingsRepository
@@ -26,6 +28,9 @@ import com.skriptforge.spikeyplayer.model.Playlist
 import com.skriptforge.spikeyplayer.model.RadioStation
 import com.skriptforge.spikeyplayer.model.Song
 import com.skriptforge.spikeyplayer.model.folderPath
+import com.skriptforge.spikeyplayer.playback.AudioEffectSettings
+import com.skriptforge.spikeyplayer.playback.AudioEffectsInfo
+import com.skriptforge.spikeyplayer.playback.EqPreset
 import com.skriptforge.spikeyplayer.playback.PlaybackService
 import com.skriptforge.spikeyplayer.playback.QueueResolver
 import com.skriptforge.spikeyplayer.playback.RADIO_ARTIST
@@ -47,6 +52,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val songRepository = SongRepository(application, gson)
     private val radioRepository = RadioRepository(application)
     private val playbackStateRepository = PlaybackStateRepository(application, gson)
+    private val audioEffectsRepository = AudioEffectsRepository(application)
 
     val currentLanguage = settingsRepository.currentLanguage
     val songs = songRepository.songs
@@ -85,6 +91,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _duration = MutableStateFlow(0L)
     val duration = _duration.asStateFlow()
 
+    private val _audioEffects = MutableStateFlow(audioEffectsRepository.load())
+    val audioEffects = _audioEffects.asStateFlow()
+
+    /** Was das Gerät an Klangeffekten kann; null, solange der Service nicht geantwortet hat. */
+    private val _audioEffectsInfo = MutableStateFlow<AudioEffectsInfo?>(null)
+    val audioEffectsInfo = _audioEffectsInfo.asStateFlow()
+
     private val _radioStations = MutableStateFlow<List<RadioStation>>(emptyList())
     val radioStations = _radioStations.asStateFlow()
 
@@ -106,6 +119,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var sleepTimerJob: Job? = null
     private var sleepTimerEndMillis = 0L
     private var radioSearchJob: Job? = null
+    private var audioEffectsSaveJob: Job? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -165,6 +179,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (_isSleepTimerActive.value) {
             sendSleepTimerToService(sleepTimerEndMillis - System.currentTimeMillis())
         }
+
+        requestAudioEffectsInfo()
     }
 
     /**
@@ -173,6 +189,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * im Service, auch während die UI nicht verbunden ist.
      */
     fun clearPlayer() {
+        flushAudioEffects()
         val p = player ?: return
         stopProgressUpdate()
         p.removeListener(playerListener)
@@ -524,6 +541,131 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // ---------------------------------------------------------------------------------------------
+    // Klang (Equalizer, Bass Boost, Virtualizer). Die Effekte laufen im Service; hier liegen nur die
+    // Einstellungen. Jede Änderung geht sofort an den Service, gespeichert wird verzögert, damit
+    // beim Ziehen eines Sliders nicht bei jedem Schritt geschrieben wird.
+    // ---------------------------------------------------------------------------------------------
+
+    fun setAudioEffectsEnabled(enabled: Boolean) {
+        updateAudioEffects { it.copy(enabled = enabled) }
+    }
+
+    fun selectEqPreset(preset: EqPreset) {
+        updateAudioEffects { it.copy(enabled = true, presetId = preset.id, bandLevels = presetLevels(preset)) }
+    }
+
+    /** @param level Pegel in Millibel; wird auf ganze dB gerundet. */
+    fun setEqBandLevel(band: Int, level: Int) {
+        val info = _audioEffectsInfo.value ?: return
+        if (band !in info.bandFrequenciesHz.indices) return
+        val rounded = (Math.round(level / 100f) * 100).coerceIn(info.minBandLevel, info.maxBandLevel)
+        updateAudioEffects { current ->
+            val levels = normalizedLevels(current.bandLevels, info.bandFrequenciesHz.size).toMutableList()
+            if (levels[band] == rounded) return@updateAudioEffects current
+            levels[band] = rounded
+            current.copy(enabled = true, presetId = null, bandLevels = levels)
+        }
+    }
+
+    fun setBassBoostStrength(strength: Int) {
+        updateAudioEffects {
+            it.copy(enabled = true, bassBoostStrength = strength.coerceIn(0, AudioEffectSettings.MAX_STRENGTH))
+        }
+    }
+
+    fun setVirtualizerStrength(strength: Int) {
+        updateAudioEffects {
+            it.copy(enabled = true, virtualizerStrength = strength.coerceIn(0, AudioEffectSettings.MAX_STRENGTH))
+        }
+    }
+
+    /** Alles neutral; der Hauptschalter bleibt, wie er ist. */
+    fun resetAudioEffects() {
+        updateAudioEffects {
+            it.copy(
+                presetId = EqPreset.FLAT.id,
+                bandLevels = presetLevels(EqPreset.FLAT),
+                bassBoostStrength = 0,
+                virtualizerStrength = 0
+            )
+        }
+    }
+
+    private fun updateAudioEffects(transform: (AudioEffectSettings) -> AudioEffectSettings) {
+        val old = _audioEffects.value
+        val new = transform(old)
+        if (new == old) return
+        _audioEffects.value = new
+        sendAudioEffectsToService(new)
+
+        audioEffectsSaveJob?.cancel()
+        audioEffectsSaveJob = viewModelScope.launch {
+            delay(AUDIO_EFFECTS_SAVE_DELAY_MS)
+            audioEffectsRepository.save(_audioEffects.value)
+            audioEffectsSaveJob = null
+        }
+    }
+
+    /** Ausstehendes Speichern sofort erledigen (UI geht in den Hintergrund). */
+    private fun flushAudioEffects() {
+        if (audioEffectsSaveJob == null) return
+        audioEffectsSaveJob?.cancel()
+        audioEffectsSaveJob = null
+        audioEffectsRepository.save(_audioEffects.value)
+    }
+
+    private fun presetLevels(preset: EqPreset): List<Int> {
+        val info = _audioEffectsInfo.value ?: return emptyList()
+        return preset.levelsFor(info.bandFrequenciesHz, info.minBandLevel, info.maxBandLevel)
+    }
+
+    private fun normalizedLevels(levels: List<Int>, bandCount: Int): List<Int> =
+        List(bandCount) { levels.getOrElse(it) { 0 } }
+
+    /** Fragt beim Service ab, was das Gerät kann, und passt gespeicherte Bandwerte daran an. */
+    @OptIn(UnstableApi::class) // PlaybackService ist als UnstableApi markiert
+    private fun requestAudioEffectsInfo() {
+        val controller = player as? MediaController ?: return
+        val future = controller.sendCustomCommand(
+            SessionCommand(PlaybackService.ACTION_AUDIO_EFFECTS, Bundle.EMPTY),
+            Bundle.EMPTY
+        )
+        future.addListener({
+            val result = runCatching { future.get() }.getOrNull() ?: return@addListener
+            val info = AudioEffectsInfo.fromBundle(result.extras) ?: return@addListener
+            _audioEffectsInfo.value = info
+            reconcileBandLevels(info)
+        }, ContextCompat.getMainExecutor(getApplication()))
+    }
+
+    /**
+     * Gespeicherte Bandwerte passen nicht zum Gerät (erster Start, andere Bandanzahl)? Dann das
+     * Preset neu berechnen bzw. eigene Werte auf die Bandanzahl kürzen/auffüllen.
+     */
+    private fun reconcileBandLevels(info: AudioEffectsInfo) {
+        val bandCount = info.bandFrequenciesHz.size
+        val current = _audioEffects.value
+        val preset = EqPreset.fromId(current.presetId)
+        val expected = when {
+            preset != null -> preset.levelsFor(info.bandFrequenciesHz, info.minBandLevel, info.maxBandLevel)
+            else -> normalizedLevels(current.bandLevels, bandCount)
+                .map { it.coerceIn(info.minBandLevel, info.maxBandLevel) }
+        }
+        if (expected != current.bandLevels) {
+            updateAudioEffects { it.copy(bandLevels = expected) }
+        }
+    }
+
+    @OptIn(UnstableApi::class) // PlaybackService ist als UnstableApi markiert
+    private fun sendAudioEffectsToService(settings: AudioEffectSettings) {
+        val controller = player as? MediaController ?: return
+        controller.sendCustomCommand(
+            SessionCommand(PlaybackService.ACTION_AUDIO_EFFECTS, Bundle.EMPTY),
+            settings.toBundle()
+        )
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // Radio
     // ---------------------------------------------------------------------------------------------
 
@@ -585,5 +727,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val TAG = "MusicViewModel"
         const val RADIO_SEARCH_DEBOUNCE_MS = 300L
+        const val AUDIO_EFFECTS_SAVE_DELAY_MS = 500L
     }
 }
